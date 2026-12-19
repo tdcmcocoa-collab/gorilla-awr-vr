@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GORILLA WAR VR!</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0d1117">
+<link rel="icon" href="icon-192.png">
+<style>
+  :root { --accent:#ffd23f; --bg:#0d1117; --card:#161c26; --text:#e8edf3; --muted:#9aa6b4; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; overflow:hidden; background:var(--bg); color:var(--text); font:16px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+  #c { position:fixed; inset:0; width:100%; height:100%; display:block; }
+  #start { position:fixed; inset:0; display:grid; place-items:center; padding:16px; z-index:5; overflow:auto;
+    background:radial-gradient(ellipse at 50% 40%, rgba(6,9,14,.35), rgba(6,9,14,.9)); }
+  #start[hidden] { display:none; }
+  .card { width:100%; max-width:480px; display:grid; gap:14px; padding:26px; border-radius:16px; background:var(--card); border:1px solid rgba(255,255,255,.09); box-shadow:0 30px 80px rgba(0,0,0,.6); }
+  h1 { margin:0; text-align:center; font-size:clamp(38px,8vw,58px); line-height:1; color:var(--accent); letter-spacing:.5px; }
+  p { margin:0; text-align:center; color:var(--muted); }
+  .lab { display:grid; gap:6px; font-size:12px; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); }
+  input[type=text], select { font:inherit; font-size:16px; padding:10px 12px; min-height:44px; border-radius:8px; border:1px solid #2b3542; background:#0f141b; color:#fff; width:100%; }
+  input:focus-visible, select:focus-visible, button:focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+  .sw { display:flex; gap:8px; flex-wrap:wrap; }
+  .sw button { flex:none; width:36px; min-height:36px; height:36px; padding:0; border-radius:50%; border:2px solid #0f141b; box-shadow:0 0 0 1px #2b3542; }
+  .sw button[aria-pressed=true] { box-shadow:0 0 0 3px var(--accent); }
+  .btns { display:flex; flex-wrap:wrap; gap:10px; }
+  .btns button { flex:1 1 170px; min-height:48px; padding:10px 20px; border:0; border-radius:12px; cursor:pointer; font:700 18px system-ui,sans-serif; background:var(--accent); color:#3b2600; box-shadow:0 4px 0 #b07d00; }
+  .btns button.alt { background:#2a3340; color:var(--text); box-shadow:0 4px 0 #181e27; }
+  .btns button:active { transform:translateY(2px); }
+  .btns button:disabled { opacity:.45; cursor:not-allowed; }
+  .note { font-size:13px; text-align:center; color:var(--muted); }
+  .note.ok { color:#5dff7a; }
+  details { font-size:14px; color:#c5cdd6; } summary { cursor:pointer; font-weight:700; min-height:28px; }
+  #err { position:fixed; left:8px; right:8px; bottom:8px; z-index:9; padding:8px 12px; border-radius:8px; background:#5a1d1d; color:#fff; font:13px/1.4 monospace; white-space:pre-wrap; }
+  #err:empty { display:none; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="start"><div class="card">
+  <h1>GORILLA WAR VR!</h1>
+  <p>Step 1: gorilla body and arm-swing movement test arena.</p>
+  <label class="lab">Your name<input type="text" id="nick" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Player"></label>
+  <div class="lab">Fur colour<div class="sw" id="furSw"></div></div>
+  <label class="lab">Turning<select id="turn"><option value="snap">Snap turn</option><option value="smooth">Smooth turn</option><option value="none">No turn</option></select></label>
+  <div class="btns"><button id="vrBtn" type="button" disabled>PLAY</button><button id="deskBtn" class="alt" type="button" disabled>Desktop preview</button></div>
+  <div class="note" id="note">Loading…</div>
+  <details><summary>How to move</summary>
+    <p style="text-align:left;margin-top:6px">Touch the ground, a wall, a pillar or the tower with a hand and it sticks to that spot. Push or pull your hand and your body moves the other way. Lift or pull the hand off the surface to let go: you keep your speed, so swing your arms back hard and let go to leap. Hold both hands still on the ground to stop. Climb the wall and the tower by grabbing and pulling down. Right stick turns. Desktop preview: drag to look, W A S D to walk, and you see your gorilla from behind.</p>
+  </details>
+</div></div>
+<div id="err"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="locomotion.js"></script>
+<script src="gorilla.js"></script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const errBox = $('err');
+function oops(e, where) { console.error(e); errBox.textContent = (where ? where + ': ' : '') + (e && e.stack || e); }
+window.addEventListener('error', e => oops(e.error || e.message));
+window.addEventListener('unhandledrejection', e => oops(e.reason));
+if (!window.THREE) { $('note').textContent = 'Could not load three.js. Check your connection and reload.'; throw new Error('three.js missing'); }
+
+/* ---------- settings (later these live on the lobby computer) ---------- */
+const FURS = [0x3b3b40, 0x6b4423, 0x9aa0a6, 0xa8442a, 0x2e5a8a, 0xc9a227, 0xd48aa8, 0x3d7a45];
+const settings = { name: 'Player', fur: FURS[0], turn: 'snap' };
+FURS.forEach((c, i) => {
+  const b = document.createElement('button'); b.type = 'button'; b.setAttribute('aria-label', 'Fur colour ' + (i + 1));
+  b.style.background = '#' + c.toString(16).padStart(6, '0'); b.setAttribute('aria-pressed', i === 0);
+  b.onclick = () => { settings.fur = c; [...$('furSw').children].forEach(x => x.setAttribute('aria-pressed', x === b)); me.setFur(c); };
+  $('furSw').appendChild(b);
+});
+
+/* ---------- renderer, scene, rig ---------- */
+const renderer = new THREE.WebGLRenderer({ canvas: $('c'), antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.outputEncoding = THREE.sRGBEncoding;
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor');
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9fd3ef);
+scene.fog = new THREE.Fog(0x9fd3ef, 40, 160);
+const rig = new THREE.Group(); scene.add(rig);               // the loco moves/turns this
+const camera = new THREE.PerspectiveCamera(75, 1, 0.05, 400); camera.position.set(0, 1.6, 0); rig.add(camera);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x4a6a3a, 1.0));
+const sun = new THREE.DirectionalLight(0xffffff, 0.8); sun.position.set(10, 20, 6); scene.add(sun);
+
+/* ---------- test arena (meshes + colliders from the same list) ---------- */
+const world = { groundY: 0, boxes: [] };
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(400, 400).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x3f8f3c, roughness: 1 }));
+scene.add(ground);
+const grid = new THREE.GridHelper(200, 200, 0x2d6a2b, 0x2d6a2b); grid.position.y = 0.01; scene.add(grid);
+function addBox(min, max, color) {
+  world.boxes.push({ min, max });
+  const m = new THREE.Mesh(new THREE.BoxGeometry(max[0] - min[0], max[1] - min[1], max[2] - min[2]), new THREE.MeshStandardMaterial({ color, roughness: 0.9 }));
+  m.position.set((min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2); scene.add(m);
+}
+addBox([-14, 0, -15], [14, 4, -14], 0x8a7f72);                    // 4 m climbing wall
+addBox([8, 0, -8], [10, 7, -6], 0x6e7b88);                        // tower
+for (let i = 0; i < 5; i++) addBox([-8 + i * 1.5, 0, -9], [-6.5 + i * 1.5, 0.6 + i * 0.6, -6], 0x9b8f7e);   // stairs
+addBox([-4, 0, 2], [-3.5, 3, 2.5], 0xb5651d); addBox([2, 0, 5], [2.5, 3, 5.5], 0xb5651d); addBox([6, 0, 1], [6.5, 3, 1.5], 0xb5651d); addBox([-9, 0, -3], [-8.5, 3, -2.5], 0xb5651d); // pillars
+addBox([-3, 3, -5.5], [3, 3.25, -5.25], 0xc94c4c);                // hang bar
+
+/* ---------- gorilla ---------- */
+const me = GorillaModel.createGorilla(THREE, { fur: settings.fur });
+rig.add(me.root);                                                 // posed in rig-local space
+const dummy = GorillaModel.createGorilla(THREE, { fur: 0x6b4423 }); // a gorilla to look at
+dummy.root.position.set(1.5, 0, -3.5); dummy.root.rotation.y = Math.PI + 0.3; scene.add(dummy.root);
+{ const P = (x, y, z) => new THREE.Vector3(x, y, z), Q = new THREE.Quaternion();
+  dummy.pose(P(0, 0.6, 0), Q, { pos: P(-0.4, 0.07, -0.45), quat: Q }, { pos: P(0.4, 0.07, -0.45), quat: Q }, 1); }
+
+/* ---------- VR controllers ---------- */
+const slots = [null, null];             // slots[0]=left grip, slots[1]=right grip (objects from three)
+const padOf = [null, null];
+const grips = [0, 1].map(i => renderer.xr.getControllerGrip(i));
+const info = [null, null];
+grips.forEach((g, i) => {
+  rig.add(g);
+  g.addEventListener('connected', e => { info[i] = { hand: e.data.handedness, pad: e.data.gamepad || null }; });
+  g.addEventListener('disconnected', () => { info[i] = null; });
+});
+function refreshSlots() {
+  slots[0] = slots[1] = null; padOf[0] = padOf[1] = null;
+  grips.forEach((g, i) => { if (!info[i]) return; const s = info[i].hand === 'left' ? 0 : 1; slots[s] = g; padOf[s] = info[i].pad; });
+}
+
+/* ---------- state ---------- */
+const loco = new Loco.Locomotion(world);
+let inXR = false, desktop = false, snapReady = true;
+const _v = new THREE.Vector3();
+const handPose = g => (g && g.visible) ? { pos: g.position, quat: g.quaternion } : null;
+
+function vrFrame(dt) {
+  refreshSlots();
+  const headL = camera.position.toArray();
+  // turning (right stick x)
+  const pad = padOf[1], tx = pad && pad.axes.length > 2 ? pad.axes[2] : 0;
+  if (settings.turn === 'smooth' && Math.abs(tx) > 0.2) loco.turn(-tx * 2.0 * dt, headL);
+  else if (settings.turn === 'snap') {
+    if (Math.abs(tx) > 0.7 && snapReady) { snapReady = false; loco.turn(-Math.sign(tx) * Math.PI / 6, headL); }
+    else if (Math.abs(tx) < 0.3) snapReady = true;
+  }
+  const hl = slots.map(g => (g && g.visible) ? g.position.toArray() : null);
+  loco.update(dt, headL, hl);
+  rig.position.fromArray(loco.pos); rig.rotation.y = loco.yaw;
+  me.pose(camera.position, camera.quaternion, handPose(slots[0]), handPose(slots[1]), dt);
+}
+
+let walkT = 0;
+const dQ = new THREE.Quaternion(), dHead = new THREE.Vector3(0, 0.62, 0);
+const dL = { pos: new THREE.Vector3(), quat: dQ }, dR = { pos: new THREE.Vector3(), quat: dQ };
+function desktopFrame(dt) {
+  const f = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0), s = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
+  if (f || s) {
+    walkT += dt * 8;
+    const sy = Math.sin(yaw), cy = Math.cos(yaw);
+    rig.position.x += (-sy * f + cy * s) * 3 * dt; rig.position.z += (-cy * f - sy * s) * 3 * dt;
+  }
+  rig.rotation.y = yaw;
+  const sw = Math.sin(walkT) * 0.25 * ((keys.KeyW || keys.KeyS || keys.KeyA || keys.KeyD) ? 1 : 0);
+  dL.pos.set(-0.42, 0.08 + Math.max(0, sw) * 0.3, -0.35 - sw); dR.pos.set(0.42, 0.08 + Math.max(0, -sw) * 0.3, -0.35 + sw);
+  me.pose(dHead, dQ, dL, dR, dt);
+}
+
+/* ---------- desktop preview controls ---------- */
+const keys = {}; let yaw = 0, pitch = -0.15, dragging = false;
+addEventListener('keydown', e => keys[e.code] = true); addEventListener('keyup', e => keys[e.code] = false);
+$('c').addEventListener('pointerdown', () => dragging = desktop); addEventListener('pointerup', () => dragging = false);
+addEventListener('pointermove', e => { if (!dragging) return; yaw -= e.movementX * 0.004; pitch = Math.max(-1.2, Math.min(0.6, pitch - e.movementY * 0.004)); camera.rotation.x = pitch; });
+
+/* ---------- start / enter / leave ---------- */
+function readSettings() { settings.name = ($('nick').value || 'Player').trim().slice(0, 16); settings.turn = $('turn').value; }
+async function checkVR() {
+  let ok = false;
+  if (navigator.xr) try { ok = await navigator.xr.isSessionSupported('immersive-vr'); } catch (e) {}
+  $('vrBtn').disabled = !ok; $('deskBtn').disabled = false;
+  $('note').className = 'note' + (ok ? ' ok' : '');
+  $('note').textContent = ok ? 'VR headset ready. Press PLAY.' : (window.isSecureContext ? 'No VR headset found. Open this in the Meta Quest Browser, or use Desktop preview.' : 'WebXR needs HTTPS (or localhost).');
+}
+$('vrBtn').onclick = async () => {
+  try {
+    readSettings();
+    const s = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'bounded-floor'] });
+    s.addEventListener('end', () => { inXR = false; $('start').hidden = false; rig.position.set(0, 0, 0); rig.rotation.set(0, 0, 0); camera.position.set(0, 1.6, 0); });
+    await renderer.xr.setSession(s);
+    inXR = true; desktop = false; me.setFirstPerson(true);
+    loco.pos = [0, 0.3, 4]; loco.yaw = 0; loco.vel = [0, 0, 0];
+    $('start').hidden = true;
+  } catch (e) { oops(e, 'Could not start VR'); }
+};
+$('deskBtn').onclick = () => {
+  readSettings(); desktop = true; yaw = 0; pitch = -0.15; me.setFirstPerson(false);
+  rig.position.set(0, 0, 4); camera.position.set(0, 1.5, 2.6); camera.rotation.set(pitch, 0, 0);   // third person so you can see the gorilla
+  $('start').hidden = true;
+};
+function resize() { if (renderer.xr.isPresenting) return; renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); }
+addEventListener('resize', resize); resize();
+
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  try { if (inXR) vrFrame(dt); else if (desktop) desktopFrame(dt); } catch (e) { oops(e, 'frame'); }
+  renderer.render(scene, camera);
+});
+checkVR();
+if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+</script>
+</body>
+</html>
